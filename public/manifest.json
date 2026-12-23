@@ -1,0 +1,8 @@
+{
+    "name": "手書きノート",
+    "short_name": "手書きノート",
+    "start_url": "/",
+    "display": "standalone",
+    "background_color": "#e8ecf3",
+    "theme_color": "#e8ecf3"
+}
