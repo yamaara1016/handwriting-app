@@ -25,6 +25,7 @@ const eraserButton = document.getElementById("eraser-button") as HTMLButtonEleme
 const clearButton = document.getElementById("clear-button") as HTMLButtonElement;
 const tapeButton = document.getElementById("tape-button") as HTMLButtonElement;
 const tapeToggleButton = document.getElementById("tape-toggle-button") as HTMLButtonElement;
+const selectButton = document.getElementById("select-button") as HTMLButtonElement;
 const widthSlider = document.getElementById("width-slider") as HTMLInputElement;
 const widthValue = document.getElementById("width-value") as HTMLSpanElement;
 const undoButton = document.getElementById("undo-button") as HTMLButtonElement;
@@ -32,11 +33,13 @@ const lineButton = document.getElementById("line-button") as HTMLButtonElement;
 const rectButton = document.getElementById("rect-button") as HTMLButtonElement;
 const circleButton = document.getElementById("circle-button") as HTMLButtonElement;
 const triangleButton = document.getElementById("triangle-button") as HTMLButtonElement;
+
 editorScreen.style.display = "none";
 penToolsBox.style.display = "none";
 shapeToolsBox.style.display = "none";
 
 const ctx = board.getContext("2d")!;
+const ignoredPointers = new Set<number>();
 
 let isDrawing = false;
 let tapeVisible = true;
@@ -46,7 +49,7 @@ let shapeToolsButtonClick = false;
 let lateX = 0;
 let lateY = 0;
 
-let tool: "pen" | "marker" | "eraser" | "tape" | "line" | "rect" | "circle" | "triangle" = "pen";
+let tool: "pen" | "marker" | "eraser" | "tape" | "line" | "select" | "rect" | "circle" | "triangle" = "pen";
 
 let width = 2;
 
@@ -72,6 +75,13 @@ let first_note: Notebook = { name: "fist_note", pages: [[]]};
 let notebooks: Notebook[] = [first_note];
 let currentNotebookIndex = 0;
 let currentPageIndex = 0;
+
+let selectStart: { x: number, y: number } | null = null;
+let selectEnd: { x: number, y:number } | null = null;
+let selectedStroke: Stroke[] = [];
+let isMovingSelection = false;
+let lastSelectX = 0;
+let lastSelectY = 0;
 
 strokes = notebooks[currentNotebookIndex].pages[currentPageIndex];
 
@@ -161,6 +171,13 @@ function redraw() {
   for (const s of stroke){
     if (!tapeVisible && s.tool === "tape") continue;
     drawStroke(s);
+  }
+  if (selectStart && selectEnd) {
+    ctx.strokeStyle = "#2563eb";
+    ctx.lineWidth = 1 / scale;
+    ctx.setLineDash([6 / scale, 4 / scale]);
+    ctx.strokeRect(selectStart.x, selectStart.y, selectEnd.x - selectStart.x, selectEnd.y - selectStart.y);
+    ctx.setLineDash([]);
   }
   localStorage.setItem("notebooks", JSON.stringify(notebooks));
 }
@@ -253,6 +270,27 @@ function drawStroke(s: Stroke) {
 // ======================================
 
 board.addEventListener("pointerdown", (e) => {
+  if (e.width > 60) {
+    ignoredPointers.add(e.pointerId);
+    return;
+  }
+  if (tool === "select") {
+    const x = toCanvasX(e.offsetX);
+    const y = toCanvasY(e.offsetY);
+    if (selectStart && selectEnd && selectedStroke.length > 0 &&
+      x >= Math.min(selectStart.x, selectEnd.x) && x <= Math.max(selectStart.x, selectEnd.x) &&
+      y >= Math.min(selectStart.y, selectEnd.y) && y <= Math.max(selectStart.y, selectEnd.y)) {
+        isMovingSelection = true;
+        lastSelectX = x;
+        lastSelectY = y;
+      } else {
+        selectStart = { x: x, y: y};
+        selectEnd = { x: x, y: y};
+        selectedStroke = [];
+      }
+    redraw();
+    return;
+  }
   isDrawing = true;
   pointers.set(e.pointerId, { x: e.offsetX, y: e.offsetY });
   if (pointers.size === 2) {
@@ -274,6 +312,36 @@ board.addEventListener("pointerdown", (e) => {
 });
 
 board.addEventListener("pointermove", (e) => {
+  if (e.width > 60) return;
+  if (ignoredPointers.has(e.pointerId)) return;
+  if (tool === "select") {
+    const x = toCanvasX(e.offsetX);
+    const y = toCanvasY(e.offsetY);
+    if (isMovingSelection) {
+      const dx = x - lastSelectX;
+      const dy = y - lastSelectY;
+      for (const s of selectedStroke) {
+        for (const p of s.points) {
+          p.x += dx;
+          p.y += dy;
+        }
+      }
+      if (selectStart) {
+        selectStart.x += dx;
+        selectStart.y += dy;
+      }
+      if (selectEnd) {
+        selectEnd.x += dx;
+        selectEnd.y += dy;
+      }
+      lastSelectX = x;
+      lastSelectY = y;
+    } else {
+      selectEnd = { x: x, y: y };
+    }
+    redraw();
+    return;
+  }
   pointers.set(e.pointerId, { x: e.offsetX, y: e.offsetY });
   if (pointers.size === 2) {
     const [p1, p2] = [...pointers.values()];
@@ -320,7 +388,19 @@ board.addEventListener("pointermove", (e) => {
 });
 
 board.addEventListener("pointerup", (e) => {
+  if (ignoredPointers.has(e.pointerId)) {
+    ignoredPointers.delete(e.pointerId);
+    return;
+  }
+  if (tool === "select" && selectStart && selectEnd) {
+    const left = Math.min(selectStart.x, selectEnd.x);
+    const right = Math.max(selectStart.x, selectEnd.x);
+    const top = Math.min(selectStart.y, selectEnd.y);
+    const buttom = Math.max(selectStart.y, selectEnd.y);
+    selectedStroke = strokes.filter((s) => s.points.every((p) => p.x >= left && p.x <= right && p.y >= top && p.y <= buttom))
+  }
   pointers.delete(e.pointerId);
+  isMovingSelection = false;
   lastPinchDistance = 0;
   lastCenterX = 0;
   lastCenterY = 0;
@@ -423,6 +503,7 @@ penButton.addEventListener("click", () => {
   markerButton.classList.remove("active");
   eraserButton.classList.remove("active");
   tapeButton.classList.remove("active");
+  selectButton.classList.remove("active");
   lineButton.classList.remove("active");
   rectButton.classList.remove("active");
   triangleButton.classList.remove("active");
@@ -437,6 +518,7 @@ markerButton.addEventListener("click", () => {
   markerButton.classList.add("active");
   eraserButton.classList.remove("active");
   tapeButton.classList.remove("active");
+  selectButton.classList.remove("active");
   lineButton.classList.remove("active");
   rectButton.classList.remove("active");
   triangleButton.classList.remove("active");
@@ -451,6 +533,7 @@ tapeButton.addEventListener("click", () => {
   markerButton.classList.remove("active");
   eraserButton.classList.remove("active");
   tapeButton.classList.add("active");
+  selectButton.classList.remove("active");
   lineButton.classList.remove("active");
   rectButton.classList.remove("active");
   triangleButton.classList.remove("active");
@@ -461,6 +544,11 @@ tapeButton.addEventListener("click", () => {
 // テープ表示/非表示==========================
 tapeToggleButton.addEventListener("click", () => {
   tapeVisible = !tapeVisible;
+  if (tapeVisible) {
+    tapeToggleButton.classList.add("active");
+  } else {
+    tapeToggleButton.classList.remove("active");
+  }
   redraw();
 });
 // =========================================
@@ -479,6 +567,7 @@ lineButton.addEventListener("click", () => {
   markerButton.classList.remove("active");
   eraserButton.classList.remove("active");
   tapeButton.classList.remove("active");
+  selectButton.classList.remove("active");
   lineButton.classList.add("active");
   rectButton.classList.remove("active");
   triangleButton.classList.remove("active");
@@ -493,6 +582,7 @@ rectButton.addEventListener("click", () => {
   markerButton.classList.remove("active");
   eraserButton.classList.remove("active");
   tapeButton.classList.remove("active");
+  selectButton.classList.remove("active");
   lineButton.classList.remove("active");
   rectButton.classList.add("active");
   triangleButton.classList.remove("active");
@@ -507,6 +597,7 @@ triangleButton.addEventListener("click", () => {
   markerButton.classList.remove("active");
   eraserButton.classList.remove("active");
   tapeButton.classList.remove("active");
+  selectButton.classList.remove("active");
   lineButton.classList.remove("active");
   rectButton.classList.remove("active");
   triangleButton.classList.add("active");
@@ -521,10 +612,26 @@ circleButton.addEventListener("click", () => {
   markerButton.classList.remove("active");
   eraserButton.classList.remove("active");
   tapeButton.classList.remove("active");
+  selectButton.classList.remove("active");
   lineButton.classList.remove("active");
   rectButton.classList.remove("active");
   triangleButton.classList.remove("active");
   circleButton.classList.add("active");
+});
+// =========================================
+
+// 選択ツール================================
+selectButton.addEventListener("click", () => {
+  tool = "select";
+  penButton.classList.remove("active");
+  markerButton.classList.remove("active");
+  eraserButton.classList.remove("active");
+  tapeButton.classList.remove("active");
+  selectButton.classList.add("active");
+  lineButton.classList.remove("active");
+  rectButton.classList.remove("active");
+  triangleButton.classList.remove("active");
+  circleButton.classList.remove("active");
 });
 // =========================================
 
